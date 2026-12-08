@@ -72,7 +72,8 @@ final class CaptureCoordinator {
         }
     }
 
-    func capture(windowID: CGWindowID) {
+    @discardableResult
+    func capture(windowID: CGWindowID) -> Bool {
         startImmediate {
             let grabbed = try await ScreenGrabber.grabWindow(id: windowID, includeCursor: Preferences.includeCursor, includeShadow: Preferences.windowShadow)
             var image = grabbed.image
@@ -84,20 +85,31 @@ final class CaptureCoordinator {
 
     // MARK: Plumbing
 
-    /// Captures that need no selection: wait out the delay, grab, deliver.
-    private func startImmediate(_ grab: @escaping () async throws -> CaptureResult) {
-        guard !busy, Permissions.ensureScreenRecording() else { return }
+    /// Captures that need no selection: wait out the delay, grab, deliver. False if the capture could not start.
+    @discardableResult
+    private func startImmediate(_ grab: @escaping () async throws -> CaptureResult) -> Bool {
+        guard !busy, Permissions.ensureScreenRecording() else { return false }
         busy = true
         Task { @MainActor [weak self] in
             defer { self?.busy = false }
             await self?.waitForDelay()
             do {
                 let result = try await grab()
-                OutputPipeline.deliver(result)
+                Self.deliverEndingOverlay(result)
             } catch {
-                Exporter.showError(error.localizedDescription)
+                // A window picked in the overlay may have gone meanwhile.
+                AppPolicy.endOverlay(.restoreFirst) { Exporter.showError(error.localizedDescription) }
             }
         }
+        return true
+    }
+
+    /// Delivers a capture, ending the overlay's menu-bar-app phase if one is still going on (see `AppPolicy.endOverlay`).
+    private static func deliverEndingOverlay(_ result: CaptureResult) {
+        // A new editor is created while WhiteShot is still a menu-bar app, so it can appear on a full-screen Space (as when no
+        // editor was open before); dialogs, sheets and the share sheet get the Dock app they had before.
+        let exit: AppPolicy.OverlayExit = OutputPipeline.showsOnlyOwnWindows ? .workFirst : .restoreFirst
+        AppPolicy.endOverlay(exit) { OutputPipeline.deliver(result) }
     }
 
     private enum Purpose { case screenshot, text }
@@ -122,6 +134,10 @@ final class CaptureCoordinator {
                 #else
                 frozen = try await ScreenGrabber.grabAllDisplays(includeCursor: Preferences.includeCursor)
                 #endif
+                // Otherwise an open editor would keep the overlay out of other apps' full-screen Spaces; `finish` undoes it. Only
+                // after the freeze-frame (the picture shows the Dock as it was), and before the overlay windows exist: a window
+                // created while WhiteShot is a Dock app stays out of those Spaces even after the switch.
+                AppPolicy.beginOverlay()
                 let controller = CaptureOverlayController(frozen: frozen, mode: mode, windows: WindowList.onScreenWindows(), showLoupe: Preferences.showLoupe)
                 self?.overlay = controller
                 controller.begin { outcome in self?.finish(outcome, previous: previous, purpose: purpose) }
@@ -132,22 +148,26 @@ final class CaptureCoordinator {
         }
     }
 
+    /// Every outcome ends the overlay's menu-bar-app phase (`AppPolicy.endOverlay`) exactly once; the next capture can start after that.
     private func finish(_ outcome: CaptureOverlayController.Outcome, previous: NSRunningApplication?, purpose: Purpose) {
         overlay = nil
         switch outcome {
         case .cancelled:
-            busy = false
-            previous?.activate()
+            handBack(to: previous) { [weak self] in self?.busy = false }
         case .region(let display, let rect):
-            busy = false
             let scale = display.scale
             let pixels = CGRect(x: (rect.minX * scale).rounded(), y: (rect.minY * scale).rounded(),
                                 width: (rect.width * scale).rounded(), height: (rect.height * scale).rounded())
-            guard let cropped = ImageOps.crop(display.image, to: pixels) else { return }
+            guard let cropped = ImageOps.crop(display.image, to: pixels) else {
+                AppPolicy.endOverlay(.restoreFirst) { [weak self] in self?.busy = false }
+                return
+            }
             if purpose == .text {
                 // Back to whatever the user was doing: a text grab has no window to show.
-                previous?.activate()
-                TextGrab.run(on: cropped)
+                handBack(to: previous) { [weak self] in
+                    self?.busy = false
+                    TextGrab.run(on: cropped)
+                }
                 return
             }
             remember(display: display, rect: rect)
@@ -155,10 +175,24 @@ final class CaptureCoordinator {
             let source = CGRect(x: display.screen.frame.minX + rect.minX, y: display.screen.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
             var result = CaptureResult(image: cropped, scale: scale)
             result.sourceFrame = source
-            OutputPipeline.deliver(result)
+            busy = false
+            Self.deliverEndingOverlay(result)
         case .window(let info):
             busy = false
-            capture(windowID: info.id)
+            // The menu-bar-app phase goes on until the window's picture is delivered.
+            if !capture(windowID: info.id) { AppPolicy.endOverlay(.restoreFirst) }
+        }
+    }
+
+    /// Gives the front back to the app the user was in before the capture, then ends the overlay's menu-bar-app phase.
+    private func handBack(to previous: NSRunningApplication?, then completion: @escaping () -> Void) {
+        if let previous, previous.processIdentifier != ProcessInfo.processInfo.processIdentifier, !previous.isTerminated {
+            previous.activate()
+            AppPolicy.endOverlay(.handedBack, then: completion)
+        } else {
+            // WhiteShot itself was in front (an editor, say): it stays there, menu bar included, unless none of its windows is
+            // showing any more (see `AppPolicy.endOverlay`).
+            AppPolicy.endOverlay(.restoreFirst, then: completion)
         }
     }
 

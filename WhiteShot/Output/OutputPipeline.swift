@@ -13,6 +13,12 @@ enum OutputPipeline {
         }
     }
 
+    /// True when delivering shows nothing but WhiteShot's own windows (editor, pinned picture), if anything: no "ask each time"
+    /// menu, no Save As or print dialog, no share sheet or email.
+    static var showsOnlyOwnWindows: Bool {
+        !Preferences.askEachTime && Preferences.destinations.isSubset(of: [.editor, .clipboard, .saveFile, .pin])
+    }
+
     static func run(_ result: CaptureResult, to requested: Destinations) {
         // A capture must never vanish silently: with nothing selected, open it in the editor.
         let destinations = requested.isEmpty ? [.editor] : requested

@@ -137,6 +137,29 @@ struct WindowInfo {
 }
 
 enum WindowList {
+    /// The app whose ordinary window is in front under the mouse pointer, or else in front anywhere on screen (the Finder for an
+    /// empty desktop), never WhiteShot itself.
+    @MainActor
+    static func appInFront() -> NSRunningApplication? {
+        let raw = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let mouse = NSEvent.mouseLocation
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+        let pointer = CGPoint(x: mouse.x, y: primaryHeight - mouse.y)
+        var frontmost: pid_t?
+        for entry in raw {
+            guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pid = entry[kCGWindowOwnerPID as String] as? Int32, pid != ownPID,
+                  let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: boundsDict) else { continue }
+            if let alpha = entry[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
+            if frame.contains(pointer), let app = NSRunningApplication(processIdentifier: pid) { return app }
+            if frontmost == nil { frontmost = pid }
+        }
+        if let frontmost, let app = NSRunningApplication(processIdentifier: frontmost) { return app }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+    }
+
     static func onScreenWindows() -> [WindowInfo] {
         guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
         let ownPID = ProcessInfo.processInfo.processIdentifier

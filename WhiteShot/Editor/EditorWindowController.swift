@@ -782,16 +782,96 @@ private extension NSLayoutConstraint {
     }
 }
 
-/// Shows the Dock icon and menu bar while a real window is open, and hides them again afterwards,
+/// Shows the Dock icon and menu bar while a real window is open or minimized, and hides them again afterwards,
 /// so WhiteShot behaves like a menu-bar utility in between.
 @MainActor
 enum AppPolicy {
+    /// The policy that was in force when the capture overlay appeared; nil while no overlay is up.
+    private static var heldForOverlay: NSApplication.ActivationPolicy?
+
+    /// True while WhiteShot has an editor or Settings window, minimized ones included: they live in the Dock (in the app's
+    /// icon with "Minimize windows into application icon"), so a menu-bar app would leave them out of reach. A closed window
+    /// no longer counts as minimized (tried on macOS 27.2).
+    private static var hasWindow: Bool {
+        NSApp.isHidden || NSApp.windows.contains { ($0.isVisible || $0.isMiniaturized) && $0.styleMask.contains(.titled) && !($0 is NSPanel) }
+    }
+
     static func update() {
-        let hasWindow = NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) && !($0 is NSPanel) }
+        // While the overlay is up WhiteShot stays a menu-bar app; `endOverlay` settles the policy afterwards.
+        guard heldForOverlay == nil else { return }
         let wanted: NSApplication.ActivationPolicy = hasWindow ? .regular : .accessory
         if NSApp.activationPolicy() != wanted {
             NSApp.setActivationPolicy(wanted)
             if wanted == .regular { MenuBarHandover.activate() }
+        }
+    }
+
+    /// macOS never shows a Dock app's windows inside another app's full-screen Space (a full-screen remote desktop, a video, …),
+    /// so while an editor or Settings window makes WhiteShot a Dock app, the capture overlay would be missing on a display that
+    /// shows such a Space, and clicks there would go to the full-screen app. So WhiteShot is a menu-bar app for as long as the
+    /// overlay is up. Changing the policy closes no window: open and minimized windows stay as they are; only the Dock icon
+    /// (with any windows minimized into it) and the menu bar are gone until `endOverlay`.
+    ///
+    /// Call it before the overlay windows are created: a window created while WhiteShot is a Dock app stays out of other apps'
+    /// full-screen Spaces even after the switch (tried on macOS 27.2).
+    static func beginOverlay() {
+        guard heldForOverlay == nil else { return }
+        let current = NSApp.activationPolicy()
+        heldForOverlay = current
+        if current == .regular { NSApp.setActivationPolicy(.accessory) }
+    }
+
+    /// How the overlay's menu-bar-app phase ends, and when the work that follows it runs.
+    enum OverlayExit {
+        /// The caller has just handed the front to another app: only the Dock icon comes back, without pulling WhiteShot or its
+        /// windows forward again; then the work runs.
+        case handedBack
+        /// The work runs first, while WhiteShot is still a menu-bar app, so a new editor can still appear on a full-screen
+        /// Space like it does when no window was open before; then the Dock icon and the menu bar come back.
+        case workFirst
+        /// The Dock icon and the menu bar come back first, then the work runs, for dialogs and sheets that want WhiteShot
+        /// properly in front (a share sheet would not survive the menu bar handover afterwards).
+        case restoreFirst
+    }
+
+    /// Restores the policy from before the overlay and runs `work` at the moment `exit` describes. Without an overlay phase
+    /// going on, `work` just runs. A Dock app before the overlay is a Dock app afterwards as long as it still has a window,
+    /// minimized ones included (only `update` can tell otherwise, and it waits while the overlay phase lasts).
+    static func endOverlay(_ exit: OverlayExit, then work: @escaping () -> Void = {}) {
+        guard let before = heldForOverlay else { work(); return }
+        heldForOverlay = nil
+        // A window picked in the overlay is grabbed afterwards, after any capture delay, so the last editor may have been closed meanwhile.
+        guard before == .regular, hasWindow else { work(); return }
+        switch exit {
+        case .handedBack:
+            if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+            work()
+        case .workFirst:
+            work()
+            // Opening an editor has already done this through `update`.
+            if NSApp.activationPolicy() != .regular { restoreInFront() }
+        case .restoreFirst:
+            if NSApp.activationPolicy() != .regular {
+                restoreInFront(then: work)
+            } else {
+                work()
+            }
+        }
+    }
+
+    /// Brings the Dock icon back while WhiteShot is the active app.
+    private static func restoreInFront(then work: @escaping () -> Void = {}) {
+        let windowShowing = NSApp.windows.contains { $0.isVisible && $0.isOnActiveSpace && $0.styleMask.contains(.titled) && !($0 is NSPanel) }
+        if windowShowing {
+            NSApp.setActivationPolicy(.regular)
+            MenuBarHandover.activate(then: work)
+        } else {
+            // A Dock app left in front with none of its windows showing gets one from another Space made key, and macOS switches
+            // that display away to it (seen with the editor on a full-screen Space just minimized). So the app the user is
+            // looking at gets the front first; WhiteShot's menu bar follows the next time it is brought forward.
+            WindowList.appInFront()?.activate()
+            NSApp.setActivationPolicy(.regular)
+            work()
         }
     }
 }
@@ -807,14 +887,23 @@ enum AppPolicy {
 private final class MenuBarHandover {
     private static var current: MenuBarHandover?
     private var observer: NSObjectProtocol?
+    private var completions: [() -> Void] = []
 
-    static func activate() {
-        guard NSApp.isActive, current == nil,
+    /// `completion` runs once WhiteShot is the active app again.
+    static func activate(then completion: @escaping () -> Void = {}) {
+        if let current {
+            // One is already under way and activates the app when it is done.
+            current.completions.append(completion)
+            return
+        }
+        guard NSApp.isActive,
               let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
             NSApp.activate(ignoringOtherApps: true)
+            completion()
             return
         }
         let handover = MenuBarHandover()
+        handover.completions = [completion]
         current = handover
         handover.observer = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
             let activated = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
@@ -831,5 +920,8 @@ private final class MenuBarHandover {
         if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         observer = nil
         NSApp.activate(ignoringOtherApps: true)
+        let done = completions
+        completions = []
+        done.forEach { $0() }
     }
 }
