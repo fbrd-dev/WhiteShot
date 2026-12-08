@@ -37,7 +37,7 @@ Everything happens on your Mac. There are no accounts, no uploads and no analyti
 
 1. Get **WhiteShot-x.y.z.dmg** from the [latest release](../../releases/latest).
 2. Open it and drag **WhiteShot** to **Applications**.
-3. Start WhiteShot. It appears in the menu bar as a viewfinder icon and does not show up in the Dock until a window is open.
+3. Start WhiteShot. It appears in the menu bar as a viewfinder icon and does not show up in the Dock until a window is open. While you select a region it leaves the Dock for a moment, so the selection also covers apps in full screen.
 
 WhiteShot needs **macOS 14 (Sonoma) or newer** and has the Liquid Glass look on macOS 26. The app is signed and notarized by Apple, so it opens without warnings.
 

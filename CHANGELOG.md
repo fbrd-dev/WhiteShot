@@ -2,14 +2,21 @@
 
 All notable changes to WhiteShot are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.2] - 2026-12-08
+
+### Fixed
+- Selecting a region now also works on a display showing an app in full screen, such as a Windows App remote desktop.
+- Minimized editors no longer disappear from the Dock when you close another window.
+- Long release notes in the update window can be scrolled.
+
 ## [0.1.1] - 2026-11-15
 
 ### Changed
-- Text recognition no longer makes the first Recognize Text wait. macOS compiles Vision's models once per app and per macOS version (about 25 seconds for the first picture, a dozen more for the first large window-like screenshot); WhiteShot now does that in a short-lived background helper a few seconds after it starts, once per macOS version, so the app itself never carries the memory it needs. If it is still under way when you press the button, the editor says so.
-- Finding the position of each word in recognised text asks Vision once per word instead of once per character.
+- The first Recognize Text no longer waits about 25 seconds: WhiteShot prepares text recognition in the background after it starts.
+- Recognized text is located faster.
 
 ### Fixed
-- In German (and any language with longer words) the Censor and Highlight tool bars were cut to the wrong size and their pickers ran into the controls next to them. The bars now take the width their controls need and scroll sideways in a narrow window; the status bar, the text recognition bar, the colour popover and the effect dialogs adapt the same way. A test renders every bar in every language of the app, so a language added later is checked automatically.
+- The Censor and Highlight bars fit their controls in German and other languages with longer words.
 
 ## [0.1.0] - 2026-11-06
 
