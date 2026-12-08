@@ -51,6 +51,56 @@ final class VersioningTests: XCTestCase {
         XCTAssertNotNil(version.range(of: #"^\d+(\.\d+)*$"#, options: .regularExpression), "“\(version)” is not a plain version number")
     }
 
+    // MARK: Release notes in the update window
+
+    @MainActor
+    func testReleaseNotesShowHeadingsAndListsWithoutMarkdownSigns() {
+        let text = ReleaseNotes.attributedText(from: "### Fixed\r\n- First thing\r\n- Second thing\r\n  goes on here\r\n\r\n1. Step one\r\n2) Step two\r\n\r\nA closing\r\nparagraph.")
+        XCTAssertEqual(text.string, "Fixed\n•\tFirst thing\n•\tSecond thing goes on here\n1.\tStep one\n2.\tStep two\nA closing paragraph.")
+        let headingFont = text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertTrue(headingFont?.fontDescriptor.symbolicTraits.contains(.bold) == true, "the heading is bold")
+    }
+
+    @MainActor
+    func testReleaseNotesKeepEmphasisCodeAndWebLinks() throws {
+        let text = ReleaseNotes.attributedText(from: "- **Bold**, *italic*, `code`, [web](https://example.com) and [file](file:///etc/hosts)")
+        func font(of word: String) throws -> NSFont {
+            let range = (text.string as NSString).range(of: word)
+            XCTAssertNotEqual(range.location, NSNotFound, word)
+            return try XCTUnwrap(text.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont)
+        }
+        XCTAssertTrue(try font(of: "Bold").fontDescriptor.symbolicTraits.contains(.bold))
+        XCTAssertTrue(try font(of: "italic").fontDescriptor.symbolicTraits.contains(.italic))
+        XCTAssertTrue(try font(of: "code").fontDescriptor.symbolicTraits.contains(.monoSpace))
+        let web = (text.string as NSString).range(of: "web")
+        XCTAssertEqual(text.attribute(.link, at: web.location, effectiveRange: nil) as? URL, URL(string: "https://example.com"))
+        let file = (text.string as NSString).range(of: "file")
+        XCTAssertNil(text.attribute(.link, at: file.location, effectiveRange: nil), "only web and mail links can be clicked")
+        XCTAssertFalse(text.string.contains("*") || text.string.contains("`") || text.string.contains("]("))
+    }
+
+    @MainActor
+    func testLongReleaseNotesScrollAndShortOnesDoNot() throws {
+        let long = ReleaseNotes.scrollView(for: ReleaseNotes.attributedText(from: String(repeating: "- A change that takes a line or two to explain.\n", count: 40)))
+        XCTAssertEqual(long.frame.height, ReleaseNotes.maxHeight)
+        XCTAssertGreaterThan(try XCTUnwrap(long.documentView).frame.height, ReleaseNotes.maxHeight)
+        let short = ReleaseNotes.scrollView(for: ReleaseNotes.attributedText(from: "- One fix."))
+        XCTAssertLessThan(short.frame.height, 40)
+        XCTAssertEqual(try XCTUnwrap(short.documentView).frame.height, short.frame.height)
+    }
+
+    @MainActor
+    func testTheUpdateWindowPutsTheNotesBelowTheVersion() throws {
+        let release = UpdateChecker.Release(tag_name: "v9.0.0", html_url: UpdateChecker.releasesPage, body: "### Fixed\n- A fix.", draft: false, prerelease: false)
+        let alert = UpdateChecker.makeOfferAlert(for: release)
+        XCTAssertFalse(alert.informativeText.contains("Fixed"), "the notes are not squeezed into the informative text any more")
+        let notes = try XCTUnwrap((alert.accessoryView as? NSScrollView)?.documentView as? NSTextView)
+        XCTAssertEqual(notes.string, "Fixed\n•\tA fix.")
+        XCTAssertFalse(notes.canBecomeKeyView, "otherwise macOS scrolls the focused notes to their middle")
+        let none = UpdateChecker.makeOfferAlert(for: UpdateChecker.Release(tag_name: "v9.0.0", html_url: UpdateChecker.releasesPage, body: "  ", draft: nil, prerelease: nil))
+        XCTAssertNil(none.accessoryView)
+    }
+
     // MARK: Stamping the version from the tag
 
     /// A scratch git repository with a copy of the real stamping script in it, and a plist to stamp.

@@ -206,6 +206,19 @@ enum DebugHarness {
             }
             return true
         }
+        if args.contains("--debug-update-alert") {
+            // The update window for sample notes, in front of an opaque backdrop of its own, so a capture of these two windows
+            // shows nothing else. --short: brief notes; --scrolled: scrolled to the end; --dark, --light.
+            NSApp.setActivationPolicy(.accessory)
+            if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+            if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+            Task { @MainActor in
+                showUpdateAlert(short: args.contains("--short"), scrolled: args.contains("--scrolled"))
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                exit(0)
+            }
+            return true
+        }
         if args.contains("--debug-capture-selftest") {
             NSApp.setActivationPolicy(.accessory)
             Task { @MainActor in
@@ -374,6 +387,43 @@ enum DebugHarness {
     }
 
     /// Shows the colour editor popover beside an editor window, for a screenshot.
+    private static func showUpdateAlert(short: Bool, scrolled: Bool) {
+        let long = """
+        ### Changed
+        - Text recognition no longer makes the first Recognize Text wait. macOS compiles Vision's models once per app and per macOS version (about 25 seconds for the first picture, a dozen more for the first large window-like screenshot); WhiteShot now does that in a short-lived background helper a few seconds after it starts, once per macOS version, so the app itself never carries the memory it needs. If it is still under way when you press the button, the editor says so.
+        - Finding the position of each word in recognised text asks Vision once per word instead of once per character.
+
+        ### Fixed
+        - In German (and any language with longer words) the Censor and Highlight tool bars were cut to the wrong size and their pickers ran into the controls next to them. The bars now take the width their controls need and scroll sideways in a narrow window; the status bar, the text recognition bar, the colour popover and the effect dialogs adapt the same way.
+        - A paragraph line that
+          goes on in the next line, with **bold**, *italic*, `code` and a [link](https://github.com/fbrd-dev/whiteshot).
+
+        1. A numbered step
+        2. Another one
+
+        THE END OF THE NOTES
+        """
+        let brief = "### Fixed\r\n- Selecting a region now also works over an app in full screen.\r\n- Minimized editors stay in the Dock."
+        let release = UpdateChecker.Release(tag_name: "v9.9.9", html_url: UpdateChecker.releasesPage, body: short ? brief : long, draft: false, prerelease: false)
+        let alert = UpdateChecker.makeOfferAlert(for: release)
+        alert.layout()
+        let frame = alert.window.frame
+        let backdrop = NSWindow(contentRect: NSRect(x: 60, y: 140, width: frame.width + 40, height: frame.height + 40), styleMask: .borderless, backing: .buffered, defer: false)
+        backdrop.backgroundColor = NSApp.appearance?.name == .darkAqua ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.93, alpha: 1)
+        backdrop.isOpaque = true
+        backdrop.isReleasedWhenClosed = false
+        backdrop.orderFrontRegardless()
+        alert.window.setFrameOrigin(NSPoint(x: 80, y: 160))
+        alert.window.orderFrontRegardless()
+        if let scroll = alert.accessoryView as? NSScrollView, let document = scroll.documentView {
+            print("NOTES box \(scroll.frame.size) text \(document.frame.size)")
+            // After the window has settled (classic scroll bars make the text wrap anew once they appear).
+            if scrolled { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { document.scroll(NSPoint(x: 0, y: document.frame.height - scroll.contentSize.height)) } }
+        }
+        print("WINDOWS \(backdrop.windowNumber) \(alert.window.windowNumber) alert \(frame.size)")
+        fflush(stdout)
+    }
+
     private static func showColorPopover(color: RGBAColor) async {
         let sample = SampleScreenshot.make(width: 900, height: 560)
         let controller = EditorWindowController.present(CaptureResult(image: sample, scale: 2), savedURL: nil)

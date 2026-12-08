@@ -2289,6 +2289,16 @@
         }
       }
     },
+    "Release notes": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Versionshinweise"
+          }
+        }
+      }
+    },
     "Remove this shortcut": {
       "localizations": {
         "de": {
