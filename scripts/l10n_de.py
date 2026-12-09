@@ -256,6 +256,7 @@ DE = {
 "Rectangle": "Rechteck",
 "Redo": "Wiederholen",
 "Redo (⇧⌘Z)": "Wiederholen (⇧⌘Z)",
+"Release notes": "Versionshinweise",
 "Undo (⌘Z)": "Widerrufen (⌘Z)",
 "Reset": "Zurücksetzen",
 "Reset All Settings…": "Alle Einstellungen zurücksetzen…",
