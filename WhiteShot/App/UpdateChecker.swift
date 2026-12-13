@@ -68,12 +68,13 @@ enum UpdateChecker {
     static func checkAutomatically(enabled: Bool? = nil, version: String? = nil,
                                    startDelay: TimeInterval = 3, retryAfter: TimeInterval = 60) -> Task<Void, Never>? {
         let enabled = enabled ?? UserDefaults.standard.bool(forKey: Preferences.Key.checkForUpdates)
-        guard launchCheckApplies(enabled: enabled, version: version ?? currentVersion) else { return nil }
+        let version = version ?? currentVersion
+        guard launchCheckApplies(enabled: enabled, version: version) else { return nil }
         return Task {
             try? await Task.sleep(nanoseconds: UInt64(startDelay * 1_000_000_000))
-            if await check(userInitiated: false) == .failed {
+            if await check(userInitiated: false, current: version) == .failed {
                 try? await Task.sleep(nanoseconds: UInt64(retryAfter * 1_000_000_000))
-                _ = await check(userInitiated: false)
+                _ = await check(userInitiated: false, current: version)
             }
         }
     }
@@ -83,7 +84,8 @@ enum UpdateChecker {
     }
 
     @discardableResult
-    private static func check(userInitiated: Bool) async -> Outcome {
+    private static func check(userInitiated: Bool, current: String? = nil) async -> Outcome {
+        let current = current ?? currentVersion
         do {
             var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!)
             request.timeoutInterval = 10
@@ -93,16 +95,16 @@ enum UpdateChecker {
                 if userInitiated { informUpToDate() }
                 return .upToDate
             }
-            guard let release = try newerRelease(in: data, than: currentVersion) else {
+            guard let release = try newerRelease(in: data, than: current) else {
                 #if DEBUG
-                PlacementProbe.log("UPDATE check done: nothing newer than \(currentVersion)")
+                PlacementProbe.log("UPDATE check done: nothing newer than \(current)")
                 #endif
                 if userInitiated { informUpToDate() }
                 return .upToDate
             }
             if !userInitiated, UserDefaults.standard.string(forKey: Preferences.Key.skippedVersion) == release.tag_name { return .skipped }
             #if DEBUG
-            PlacementProbe.log("UPDATE check done: offering \(release.tag_name) to \(currentVersion)")
+            PlacementProbe.log("UPDATE check done: offering \(release.tag_name) to \(current)")
             #endif
             present(release)
             return .offered
