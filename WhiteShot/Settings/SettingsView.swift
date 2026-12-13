@@ -68,6 +68,7 @@ private struct GeneralSettings: View {
     @AppStorage(Preferences.Key.checkForUpdates) private var checkForUpdates = true
     @AppStorage(Preferences.Key.showNotifications) private var showNotifications = true
     @AppStorage(Preferences.Key.playSound) private var playSound = true
+    @AppStorage(Preferences.Key.editorNotice) private var editorNotice = EditorNoticeMode.single.rawValue
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
     @State private var language = AppLanguage.stored()
@@ -88,9 +89,21 @@ private struct GeneralSettings: View {
                 Toggle("Launch WhiteShot at login", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
                 if let loginError { Text(loginError).foregroundStyle(.red).font(.callout) }
             }
-            Section("Feedback") {
+            Section {
                 Toggle("Play a sound after capturing", isOn: $playSound)
                 Toggle("Show a notification after saving or copying", isOn: $showNotifications)
+                Picker("Editor behind a full-screen app", selection: $editorNotice) {
+                    Text("One notification, replaced by the next").tag(EditorNoticeMode.single.rawValue)
+                    Text("A notification for each screenshot").tag(EditorNoticeMode.each.rawValue)
+                    Text("No notification").tag(EditorNoticeMode.off.rawValue)
+                }
+                .onChange(of: editorNotice) { _, new in
+                    if new != EditorNoticeMode.off.rawValue { Notifier.shared.requestAuthorizationIfNeeded() }
+                }
+            } header: {
+                Text("Feedback")
+            } footer: {
+                Text("A screenshot taken while a full-screen app is showing opens its editor on the desktop behind that app, so the app stays in front.")
             }
             Section("Updates") {
                 Toggle("Check for new versions automatically", isOn: $checkForUpdates)

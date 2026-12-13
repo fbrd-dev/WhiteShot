@@ -679,10 +679,11 @@ enum TestPixel {
 
 /// A made-up app window with fictional data, so tests never involve real screen content.
 enum SampleScreenshot {
-    static func make(width: Int, height: Int) -> CGImage {
-        let w = width * 2, h = height * 2
+    /// A picture of `width` x `height` points with `density` pixels per point.
+    static func make(width: Int, height: Int, density: Int = 2) -> CGImage {
+        let w = width * density, h = height * density
         let ctx = Renderer.makeContext(width: w, height: h, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)!
-        ctx.scaleBy(x: 2, y: 2)
+        ctx.scaleBy(x: CGFloat(density), y: CGFloat(density))
         ctx.translateBy(x: 0, y: CGFloat(height))
         ctx.scaleBy(x: 1, y: -1)
         let graphics = NSGraphicsContext(cgContext: ctx, flipped: true)
@@ -798,7 +799,9 @@ enum ActivationProbe {
     static func syntheticDisplays() -> [FrozenDisplay] {
         NSScreen.screens.map { screen in
             FrozenDisplay(screen: screen, displayID: ScreenGrabber.displayID(of: screen) ?? 0,
-                          image: SampleScreenshot.make(width: Int(screen.frame.width), height: Int(screen.frame.height)), scale: 2)
+                          image: SampleScreenshot.make(width: Int(screen.frame.width), height: Int(screen.frame.height),
+                                                       density: Int(screen.backingScaleFactor)),
+                          scale: screen.backingScaleFactor)
         }
     }
 
@@ -1354,4 +1357,101 @@ enum OCRTiming {
         fflush(stdout)
     }
 }
+/// `WHITESHOT_DEBUG_PLACEMENT=<file>`: logs where editors open (display, frame, scale, which Space) and what notification would
+/// be posted (none is posted while this is on), and lets a script drive the real code paths with distributed notifications:
+/// `WhiteShotDebug.openEditor` (userInfo: `width`, `height` in pixels, `density`, `screen` = index of the display the picture
+/// was "taken" on) and `WhiteShotDebug.reveal` (what a click on the notification does).
+enum PlacementProbe {
+    nonisolated static let path = ProcessInfo.processInfo.environment["WHITESHOT_DEBUG_PLACEMENT"]
+    nonisolated static let start = Date()
+
+    /// Writes the line if the probe is on; returns whether it is.
+    @discardableResult
+    nonisolated static func log(_ text: String) -> Bool {
+        guard let path else { return false }
+        if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+        guard let handle = FileHandle(forWritingAtPath: path) else { return true }
+        handle.seekToEndOfFile()
+        handle.write(String(format: "%7.2f %@\n", Date().timeIntervalSince(start), text).data(using: .utf8)!)
+        try? handle.close()
+        return true
+    }
+
+    @MainActor
+    static func begin() {
+        guard path != nil else { return }
+        log("PROBE started pid=\(ProcessInfo.processInfo.processIdentifier)")
+        // Every change of the front app, as the timeline of who has the front while a capture runs.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            log("FRONT now=\(app?.localizedName ?? "?") policy=\(MainActor.assumeIsolated { NSApp.activationPolicy().rawValue })")
+        }
+        // What happens to the editors when the display switches Spaces: closes (with the call stack), occlusion, and snapshots.
+        func snapshot(_ what: String) {
+            MainActor.assumeIsolated {
+                let order = NSApp.orderedWindows
+                let list = EditorWindowController.controllers.enumerated().map { i, c -> String in
+                    let w = c.window
+                    return "#\(i)[vis=\(w?.isVisible ?? false) space=\(w?.isOnActiveSpace ?? false) occluded=\(!(w?.occlusionState.contains(.visible) ?? false)) order=\(w.flatMap { order.firstIndex(of: $0) } ?? -1)]"
+                }
+                log("SNAPSHOT \(what) active=\(NSApp.isActive) hidden=\(NSApp.isHidden) policy=\(NSApp.activationPolicy().rawValue) editors=\(list.joined(separator: " "))")
+            }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in
+            log("SPACE active space changed")
+            for t in [0.0, 0.2, 0.5, 1.0, 2.0] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { snapshot("after space change +\(t)") } }
+        }
+        for name in [NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification, NSWindow.didChangeOcclusionStateNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
+                guard let window = note.object as? NSWindow, window.title.hasPrefix("SCR_") else { return }
+                let extra = name == NSWindow.willCloseNotification ? "\n" + Thread.callStackSymbols.prefix(14).joined(separator: "\n") : ""
+                log("WINDOW \(name.rawValue.replacingOccurrences(of: "NS", with: "")) \(window.title) visible=\(window.isVisible) space=\(window.isOnActiveSpace)\(extra)")
+            }
+        }
+        for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification, NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in log("APP \(note.name.rawValue.replacingOccurrences(of: "NS", with: ""))") }
+        }
+        let center = DistributedNotificationCenter.default()
+        center.addObserver(forName: Notification.Name("WhiteShotDebug.openEditor"), object: nil, queue: .main) { note in
+            let info = note.userInfo ?? [:]
+            let width = (info["width"] as? Int) ?? 1600, height = (info["height"] as? Int) ?? 1000, density = (info["density"] as? Int) ?? 2
+            let screens = NSScreen.screens
+            var result = CaptureResult(image: SampleScreenshot.make(width: width / density, height: height / density, density: density), scale: CGFloat(density))
+            if let index = info["screen"] as? Int, screens.indices.contains(index) {
+                let f = screens[index].frame
+                result.sourceFrame = CGRect(x: f.midX - 400, y: f.midY - 250, width: 800, height: 500)
+            }
+            MainActor.assumeIsolated { _ = EditorWindowController.present(result, savedURL: nil) }
+        }
+        // `moveEditor` (userInfo `screen`): drags the newest editor to another display like the user would, minus the mouse.
+        center.addObserver(forName: Notification.Name("WhiteShotDebug.moveEditor"), object: nil, queue: .main) { note in
+            MainActor.assumeIsolated {
+                guard let editor = EditorWindowController.controllers.last, let window = editor.window,
+                      let index = note.userInfo?["screen"] as? Int, NSScreen.screens.indices.contains(index) else { return }
+                let visible = NSScreen.screens[index].visibleFrame
+                window.setFrameOrigin(CGPoint(x: visible.minX + 80, y: visible.maxY - window.frame.height - 60))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { editor.logPlacement("moved to screen \(index)") }
+            }
+        }
+        center.addObserver(forName: Notification.Name("WhiteShotDebug.closeAll"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                log("CLOSE all (\(EditorWindowController.controllers.count))")
+                for editor in EditorWindowController.controllers { editor.window?.close() }
+            }
+        }
+        center.addObserver(forName: Notification.Name("WhiteShotDebug.dump"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                for editor in EditorWindowController.controllers { editor.logPlacement("dump") }
+                log("DUMP policy=\(NSApp.activationPolicy().rawValue) active=\(NSApp.isActive) waiting=\(EditorNotice.waitingCount) key=\(NSApp.keyWindow?.title ?? "-")")
+            }
+        }
+        center.addObserver(forName: Notification.Name("WhiteShotDebug.reveal"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                log("REVEAL waiting=\(EditorNotice.waitingCount)")
+                EditorNotice.reveal()
+            }
+        }
+    }
+}
+
 #endif

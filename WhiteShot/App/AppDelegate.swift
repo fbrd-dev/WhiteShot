@@ -41,10 +41,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = MainMenu.build()
         #if DEBUG
         ActivationProbe.start()
+        PlacementProbe.begin()
         #endif
         statusController = StatusItemController()
         Notifier.shared.configure()
-        if Preferences.showNotifications { Notifier.shared.requestAuthorizationIfNeeded() }
+        if Preferences.showNotifications || Preferences.editorNotice != .off { Notifier.shared.requestAuthorizationIfNeeded() }
 
         Exporter.cleanUpDragFiles()
         HotKeyManager.shared.onAction = { CaptureCoordinator.shared.perform($0) }

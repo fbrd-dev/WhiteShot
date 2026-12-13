@@ -27,7 +27,6 @@ private extension NSToolbarItem.Identifier {
 final class EditorWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSToolbarItemValidation, NSMenuItemValidation,
                                      EditorCommands {
     private(set) static var controllers: [EditorWindowController] = []
-    private static var cascadePoint = NSPoint.zero
     private static let zoomSteps: [CGFloat] = [0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16]
 
     let model: EditorModel
@@ -52,7 +51,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         let model = EditorModel(image: capture.image, scale: capture.scale, displayName: name)
         model.captureDate = capture.date
         model.fileURL = savedURL
-        return show(model)
+        return show(model, sourceFrame: capture.sourceFrame)
     }
 
     /// Opens an image file, or a `.whiteshot` project with its annotations still editable.
@@ -93,20 +92,106 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         return true
     }
 
+    /// Opens an editor for `model`: in front and ready to use, or, if its display is showing another app's full-screen Space,
+    /// quietly behind it. `sourceFrame` is where on screen the picture was taken, if it was.
     @discardableResult
-    private static func show(_ model: EditorModel) -> EditorWindowController {
-        let controller = EditorWindowController(model: model)
+    private static func show(_ model: EditorModel, sourceFrame: CGRect? = nil) -> EditorWindowController {
+        let target = placementTarget(sourceFrame: sourceFrame)
+        let behindFullScreen = FullScreenSpaces.isShowing(on: target.area)
+        #if DEBUG
+        PlacementProbe.log("OPEN display=\(target.area.displayID) anchor=\(String(describing: target.anchor)) behindFullScreen=\(behindFullScreen) active=\(NSApp.isActive) policy=\(NSApp.activationPolicy().rawValue)")
+        #endif
+        if behindFullScreen { return openBehindFullScreen(model, target: target) }
+        let controller = EditorWindowController(model: model, target: target)
         controllers.append(controller)
         controller.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
         controller.window?.makeKeyAndOrderFront(nil)
         AppPolicy.update()
+        #if DEBUG
+        controller.logPlacement("front")
+        #endif
         return controller
+    }
+
+    /// Opens the editor on the display's regular desktop, behind the full-screen app that the display is showing, and leaves that
+    /// app in front: the user keeps working where they were and finds the editor through the notification or the Dock.
+    ///
+    /// Brought forward like any window, the editor would make macOS switch the display away from the full-screen app, and made
+    /// while WhiteShot is a menu-bar app it would appear on top of that app and stay there. So the front goes back to the app that
+    /// is showing, WhiteShot becomes a regular app, and only then is the window created, ordered in and never activated (tried on
+    /// macOS 27.2: the window lands on the desktop Space and the full-screen app stays visible and in front).
+    private static func openBehindFullScreen(_ model: EditorModel, target: EditorPlacement.Target) -> EditorWindowController {
+        // The app the user is in: the one that was in front before the capture began (the selection overlay takes the front, and
+        // another app may get it meanwhile), else the one in front now, else the one under the pointer.
+        let current = NSWorkspace.shared.frontmostApplication
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let theirApp = AppPolicy.appBeforeCapture ?? (current?.processIdentifier != ownPID ? current : nil) ?? WindowList.appInFront()
+        #if DEBUG
+        PlacementProbe.log("QUIET frontmost=\(current?.localizedName ?? "-") beforeCapture=\(AppPolicy.appBeforeCapture?.localizedName ?? "-") underPointer=\(WindowList.appInFront()?.localizedName ?? "-") -> giving the front to \(theirApp?.localizedName ?? "-")")
+        #endif
+        if let theirApp, NSApp.isActive || current?.processIdentifier != theirApp.processIdentifier { theirApp.activate() }
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        let controller = EditorWindowController(model: model, target: target)
+        controllers.append(controller)
+        controller.window?.orderFront(nil)
+        // Becoming a regular app with its first window makes AppKit activate WhiteShot again a moment later, which would leave
+        // the user typing into nothing while they look at the full-screen app.
+        if let theirApp { FrontGuard.hold(for: theirApp) }
+        // Where the window really went shows a moment later. If it is on the Space in view after all (a window that merely covers
+        // the display, say), it opens like any other editor; otherwise the user is told where it is.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak controller] in
+            guard let controller, let window = controller.window, Self.controllers.contains(where: { $0 === controller }) else { return }
+            #if DEBUG
+            controller.logPlacement("behind onActiveSpace=\(window.isOnActiveSpace)")
+            #endif
+            if window.isOnActiveSpace {
+                bringForward(controller)
+            } else {
+                EditorNotice.editorOpenedBehind(controller)
+            }
+        }
+        return controller
+    }
+
+    /// Brings an editor to the front and makes it the key window; macOS switches to its desktop if it is on another one.
+    static func bringForward(_ controller: EditorWindowController) {
+        FrontGuard.release()
+        if controller.window?.isMiniaturized == true { controller.window?.deminiaturize(nil) }
+        controller.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        controller.window?.makeKeyAndOrderFront(nil)
+        AppPolicy.update()
+    }
+
+    /// The editor in front of the others, if there is one that can serve as the place to open the next one. While WhiteShot is the
+    /// active app that is the one on top; otherwise (window order tells nothing then) the newest.
+    private static var frontEditor: EditorWindowController? {
+        let usable = controllers.filter { $0.window.map { !$0.styleMask.contains(.fullScreen) } ?? false }
+        if NSApp.isActive {
+            for window in NSApp.orderedWindows {
+                if let editor = usable.first(where: { $0.window === window }) { return editor }
+            }
+        }
+        return usable.last
+    }
+
+    /// Which display and position a new editor takes (see `EditorPlacement.target`).
+    private static func placementTarget(sourceFrame: CGRect?) -> EditorPlacement.Target {
+        let areas = EditorPlacement.Area.connected
+        let front = frontEditor?.window.map { window in
+            (frame: window.frame, display: window.screen.flatMap { ScreenGrabber.displayID(of: $0) })
+        }
+        return EditorPlacement.target(editorFrame: front, remembered: EditorPlacement.loadRemembered(), sourceFrame: sourceFrame,
+                                      pointer: NSEvent.mouseLocation, areas: areas)
+            ?? EditorPlacement.Target(area: .init(displayID: 0, frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                                  visible: CGRect(x: 0, y: 0, width: 1440, height: 875), backing: 2), anchor: nil)
     }
 
     // MARK: - Setup
 
-    init(model: EditorModel) {
+    /// `target` says where the window goes; without one it goes where the next editor would.
+    init(model: EditorModel, target: EditorPlacement.Target? = nil) {
         self.model = model
         self.canvas = CanvasView(model: model)
 
@@ -123,7 +208,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         window.title = model.displayName
         buildLayout(in: window)
         buildToolbar(for: window)
-        sizeWindowToFit(window)
+        sizeWindowToFit(window, on: target ?? Self.placementTarget(sourceFrame: nil))
 
         model.onChange = { [weak self] in self?.modelChanged() }
         // Keep the Undo / Redo buttons in step with what can actually be undone or redone.
@@ -230,33 +315,103 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         if model.paletteDensity != density { model.paletteDensity = density }
     }
 
-    private func sizeWindowToFit(_ window: NSWindow) {
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let backing = screen?.backingScaleFactor ?? 2
+    /// Sizes the window for its picture on the display it opens on and puts it where `target` says: the display's own size and
+    /// pixel density decide how big the picture is, so a screenshot from a bigger or sharper display never makes a window that is
+    /// wider than this one (a picture that does not fit starts zoomed out).
+    private func sizeWindowToFit(_ window: NSWindow, on target: EditorPlacement.Target) {
+        let area = target.area
         let chrome = NSSize(width: 64 + 10 + 24, height: Self.chromeAbove + Self.chromeBelow + 6 + 24)
-        let natural = NSSize(width: model.imageSize.width / backing + chrome.width, height: model.imageSize.height / backing + chrome.height)
-        let maxSize = NSSize(width: visible.width * 0.9, height: visible.height * 0.88)
-        // Never smaller than the palette needs, so a small screenshot does not cut the tool palette off.
-        window.contentMinSize = NSSize(width: 760, height: min(Self.minimumContentHeight, maxSize.height))
-        let wantedHeight = max(natural.height, Self.comfortableContentHeight)
-        let size = NSSize(width: max(window.contentMinSize.width, min(natural.width, maxSize.width)),
-                          height: max(window.contentMinSize.height, min(wantedHeight, maxSize.height)))
-        window.setContentSize(size)
-        window.center()
-
-        if Self.cascadePoint == .zero {
-            Self.cascadePoint = NSPoint(x: window.frame.minX, y: window.frame.maxY)
-        } else {
-            Self.cascadePoint = window.cascadeTopLeft(from: Self.cascadePoint)
-        }
+        let sizing = EditorPlacement.sizing(imageSize: model.imageSize, area: area, chrome: chrome,
+                                            minimumHeight: Self.minimumContentHeight, comfortableHeight: Self.comfortableContentHeight)
+        window.contentMinSize = sizing.minimum
+        window.setContentSize(sizing.content)
+        window.setFrame(EditorPlacement.frame(size: window.frame.size, in: area, anchor: target.anchor), display: false)
 
         window.layoutIfNeeded()
         updatePaletteDensity()
         model.zoom = 1
         canvas.syncFrameSize()
-        if natural.width > maxSize.width || natural.height > maxSize.height { zoomToFit() }
+        if sizing.needsFit { zoomToFit() }
     }
+
+    // MARK: - Remembering where the editor was
+
+    /// Remembers where this editor is, so the next one opens there once no other editor is open.
+    private func rememberLocation() {
+        // Tests create windows in the user's own settings domain.
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              let window, window.isVisible, !window.isMiniaturized, !window.styleMask.contains(.fullScreen),
+              let screen = window.screen else { return }
+        EditorPlacement.saveRemembered(.init(windowFrame: window.frame, on: .init(screen)))
+    }
+
+    #if DEBUG
+    /// Logs the window's frame, display, pixel density and zoom to the placement log (`PlacementProbe`).
+    func logPlacement(_ what: String) {
+        guard let window else { return }
+        let screen = window.screen.flatMap { NSScreen.screens.firstIndex(of: $0) } ?? -1
+        PlacementProbe.log("EDITOR \(what) frame=\(window.frame) screen=\(screen) backing=\(window.backingScaleFactor) zoom=\(model.zoom) fit=\(fitMode) canvas=\(canvas.frame.size) image=\(model.imageSize) onActiveSpace=\(window.isOnActiveSpace) title=\(window.title)")
+    }
+    #endif
+
+    private static var pendingRemember: DispatchWorkItem?
+
+    /// While the window is being dragged, writing the position every few milliseconds would be pointless.
+    private func rememberLocationSoon() {
+        Self.pendingRemember?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.fitWindowToItsDisplay()
+                self?.rememberLocation()
+            }
+        }
+        Self.pendingRemember = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: item)
+    }
+
+    func windowDidMove(_ notification: Notification) { rememberLocationSoon() }
+    func windowDidEndLiveResize(_ notification: Notification) { rememberLocation() }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        EditorNotice.seen(self)
+        rememberLocation()
+    }
+
+    /// A picture at a given zoom takes as many points as its pixels take on the display it is on: twice as many on a plain display
+    /// as on a Retina one. So a window dragged from a Retina display to a plain one would show the picture twice as big, in a
+    /// window that stays as big as it was, with scroll bars. The zoom follows the pixel density instead, which keeps the picture the
+    /// same size in points: it is scaled down on the way to the plain display and back up on the way back.
+    func windowDidChangeBackingProperties(_ notification: Notification) {
+        let current = window?.backingScaleFactor ?? 2
+        let old = (notification.userInfo?["NSBackingPropertyOldScaleFactorKey"] as? CGFloat) ?? current
+        if old > 0, old != current {
+            setZoom(model.zoom * current / old, previousPointsPerPixel: model.zoom / old)
+        } else {
+            canvas.syncFrameSize()
+        }
+        if fitMode { zoomToFit() }
+    }
+
+    /// A window dragged onto a smaller display can be bigger than that display: it shrinks to fit, and the picture with it if it
+    /// no longer fits.
+    private func fitWindowToItsDisplay() {
+        guard let window, window.isVisible, !window.isMiniaturized, !window.styleMask.contains(.fullScreen),
+              let screen = window.screen else { return }
+        let visible = screen.visibleFrame
+        var frame = window.frame
+        guard frame.width > visible.width + 0.5 || frame.height > visible.height + 0.5 else { return }
+        frame.size.width = min(frame.width, visible.width)
+        frame.size.height = min(frame.height, visible.height)
+        frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - frame.width)
+        frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - frame.height)
+        window.setFrame(frame, display: true)
+        window.layoutIfNeeded()
+        let room = scrollView.contentSize
+        if !fitMode, canvas.frame.width > room.width || canvas.frame.height > room.height { zoomToFit() }
+    }
+
+    /// For tests: the size the picture takes in the window, in points.
+    var canvasPointSize: NSSize { canvas.frame.size }
 
     // MARK: - Toolbar
 
@@ -485,10 +640,12 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     // MARK: - Zoom
 
-    func setZoom(_ requested: CGFloat, anchor: NSPoint? = nil) {
+    /// `previousPointsPerPixel`: the scale the canvas still has, if the cause of the change (another display's pixel density) has
+    /// already changed what `canvas.pointsPerPixel` reports.
+    func setZoom(_ requested: CGFloat, anchor: NSPoint? = nil, previousPointsPerPixel: CGFloat? = nil) {
         let zoom = min(16, max(0.05, requested))
         let clip = scrollView.contentView
-        let before = canvas.pointsPerPixel
+        let before = previousPointsPerPixel ?? canvas.pointsPerPixel
         let anchorInCanvas = anchor ?? canvas.convert(NSPoint(x: clip.bounds.midX, y: clip.bounds.midY), from: clip)
         let imagePoint = CGPoint(x: anchorInCanvas.x / before, y: anchorInCanvas.y / before)
         let offset = CGPoint(x: anchorInCanvas.x - clip.bounds.minX, y: anchorInCanvas.y - clip.bounds.minY)
@@ -763,6 +920,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
     }
 
     func windowWillClose(_ notification: Notification) {
+        rememberLocation()
+        EditorNotice.seen(self)
         recognitionTask?.cancel()
         recognitionTask = nil
         undoObservers.forEach(NotificationCenter.default.removeObserver)
@@ -782,12 +941,44 @@ private extension NSLayoutConstraint {
     }
 }
 
+/// For a moment after an editor opened quietly behind a full-screen app: gives the front back to the app the user is in if WhiteShot
+/// gets activated on its own meanwhile (AppKit does that once a menu-bar app turns regular with its first window).
+@MainActor
+private enum FrontGuard {
+    private static var observer: NSObjectProtocol?
+    private static var generation = 0
+
+    static func hold(for app: NSRunningApplication, seconds: TimeInterval = 1.0) {
+        release()
+        generation += 1
+        let mine = generation
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                #if DEBUG
+                PlacementProbe.log("GUARD handing the front back to \(app.localizedName ?? "?")")
+                #endif
+                if !app.isTerminated { app.activate() }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { if generation == mine { release() } }
+    }
+
+    static func release() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+    }
+}
+
 /// Shows the Dock icon and menu bar while a real window is open or minimized, and hides them again afterwards,
 /// so WhiteShot behaves like a menu-bar utility in between.
 @MainActor
 enum AppPolicy {
     /// The policy that was in force when the capture overlay appeared; nil while no overlay is up.
     private static var heldForOverlay: NSApplication.ActivationPolicy?
+
+    /// The app the user was in before the capture began, while the capture goes on: what the front goes back to if WhiteShot has
+    /// to step aside again (a new editor that opens behind a full-screen app).
+    private(set) static var appBeforeCapture: NSRunningApplication?
 
     /// True while WhiteShot has an editor or Settings window, minimized ones included: they live in the Dock (in the app's
     /// icon with "Minimize windows into application icon"), so a menu-bar app would leave them out of reach. A closed window
@@ -814,10 +1005,13 @@ enum AppPolicy {
     ///
     /// Call it before the overlay windows are created: a window created while WhiteShot is a Dock app stays out of other apps'
     /// full-screen Spaces even after the switch (tried on macOS 27.2).
-    static func beginOverlay() {
+    static func beginOverlay(previous: NSRunningApplication? = nil) {
         guard heldForOverlay == nil else { return }
+        // The overlay activates WhiteShot on purpose.
+        FrontGuard.release()
         let current = NSApp.activationPolicy()
         heldForOverlay = current
+        appBeforeCapture = previous?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : previous
         if current == .regular { NSApp.setActivationPolicy(.accessory) }
     }
 
@@ -826,8 +1020,8 @@ enum AppPolicy {
         /// The caller has just handed the front to another app: only the Dock icon comes back, without pulling WhiteShot or its
         /// windows forward again; then the work runs.
         case handedBack
-        /// The work runs first, while WhiteShot is still a menu-bar app, so a new editor can still appear on a full-screen
-        /// Space like it does when no window was open before; then the Dock icon and the menu bar come back.
+        /// The work runs first, while WhiteShot is still a menu-bar app, so a new editor can decide how it opens (in front, or
+        /// quietly behind a full-screen app, which makes WhiteShot a Dock app itself); then the Dock icon and the menu bar come back.
         case workFirst
         /// The Dock icon and the menu bar come back first, then the work runs, for dialogs and sheets that want WhiteShot
         /// properly in front (a share sheet would not survive the menu bar handover afterwards).
@@ -840,6 +1034,7 @@ enum AppPolicy {
     static func endOverlay(_ exit: OverlayExit, then work: @escaping () -> Void = {}) {
         guard let before = heldForOverlay else { work(); return }
         heldForOverlay = nil
+        defer { appBeforeCapture = nil }
         // A window picked in the overlay is grabbed afterwards, after any capture delay, so the last editor may have been closed meanwhile.
         guard before == .regular, hasWindow else { work(); return }
         switch exit {

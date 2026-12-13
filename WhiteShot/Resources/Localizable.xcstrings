@@ -57,6 +57,16 @@
     "%lld s": {
       "shouldTranslate": false
     },
+    "%lld screenshots are waiting in the editor": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Screenshots warten im Editor"
+          }
+        }
+      }
+    },
     "%lld screenshots have unsaved changes": {
       "localizations": {
         "de": {
@@ -69,6 +79,26 @@
     },
     "%lld%%": {
       "shouldTranslate": false
+    },
+    "A notification for each screenshot": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Mitteilung pro Screenshot"
+          }
+        }
+      }
+    },
+    "A screenshot taken while a full-screen app is showing opens its editor on the desktop behind that app, so the app stays in front.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ein Screenshot, der bei geöffneter Vollbild-App entsteht, öffnet seinen Editor auf dem Schreibtisch hinter dieser App, sodass die App im Vordergrund bleibt."
+          }
+        }
+      }
     },
     "A “/” in the pattern creates sub-folders.": {
       "localizations": {
@@ -1199,6 +1229,16 @@
         }
       }
     },
+    "Editor behind a full-screen app": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editor hinter einer Vollbild-App"
+          }
+        }
+      }
+    },
     "Ellipse": {
       "shouldTranslate": false
     },
@@ -1610,6 +1650,16 @@
         }
       }
     },
+    "It opened behind the full-screen app. Click to show it.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Er wurde hinter der Vollbild-App geöffnet. Klicke, um ihn zu zeigen."
+          }
+        }
+      }
+    },
     "Italic": {
       "localizations": {
         "de": {
@@ -1860,6 +1910,16 @@
         }
       }
     },
+    "No notification": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine Mitteilung"
+          }
+        }
+      }
+    },
     "No text found": {
       "localizations": {
         "de": {
@@ -1906,6 +1966,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Zahlenfarbe"
+          }
+        }
+      }
+    },
+    "One notification, replaced by the next": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eine Mitteilung, die die nächste ersetzt"
           }
         }
       }
@@ -2568,6 +2638,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Screenshot kopiert"
+          }
+        }
+      }
+    },
+    "Screenshot ready in the editor": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screenshot im Editor bereit"
           }
         }
       }

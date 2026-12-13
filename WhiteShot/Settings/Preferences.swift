@@ -61,6 +61,8 @@ enum Preferences {
         static let captureDelay = "capture.delay"
         static let playSound = "capture.playSound"
         static let showNotifications = "capture.notifications"
+        /// What to tell the user when an editor opens behind a full-screen app (`EditorNoticeMode`).
+        static let editorNotice = "capture.editorNotice"
         static let showLoupe = "capture.loupe"
         static let windowShadow = "windowCapture.shadow"
         static let windowBackground = "windowCapture.background"
@@ -73,6 +75,8 @@ enum Preferences {
         /// Before the sets kept their own changes there was a single list.
         static let legacyShortcutOverrides = "shortcuts.overrides"
         static let lastRegion = "capture.lastRegion"
+        /// Display and position of the editor that was in use last (`EditorPlacement.Remembered`).
+        static let lastEditorLocation = "editor.lastLocation"
 
         static let launchAtLogin = "general.launchAtLogin"
         static let language = "general.language"
@@ -111,6 +115,7 @@ enum Preferences {
             Key.captureDelay: 0,
             Key.playSound: true,
             Key.showNotifications: true,
+            Key.editorNotice: EditorNoticeMode.single.rawValue,
             Key.showLoupe: true,
             Key.windowShadow: false,
             Key.windowBackground: WindowBackground.transparent.rawValue,
@@ -130,14 +135,14 @@ enum Preferences {
         UserDefaults.standard.register(defaults: registeredDefaults)
     }
 
-    /// Puts every setting back to its default: the options above, recorded shortcuts and the colours,
-    /// widths and fonts the editor remembers per tool. Deliberately kept: the running `${NUM}` file
+    /// Puts every setting back to its default: the options above, recorded shortcuts, the colours,
+    /// widths and fonts the editor remembers per tool and where the editor window was last. Deliberately kept: the running `${NUM}` file
     /// counter, the last captured region and the first-launch / permission flags, which are state
     /// rather than preferences (resetting them would re-show the welcome and restart numbering).
     static func resetToDefaults(in defaults: UserDefaults = .standard) {
         var keys = Set(registeredDefaults.keys)
         keys.formUnion(ShortcutScheme.allCases.map { Key.shortcutOverrides(for: $0) })
-        keys.formUnion([Key.legacyShortcutOverrides, Key.skippedVersion, Key.lastUpdateCheck, "settings.selectedTab"])
+        keys.formUnion([Key.legacyShortcutOverrides, Key.skippedVersion, Key.lastUpdateCheck, Key.lastEditorLocation, "settings.selectedTab"])
         for key in keys { defaults.removeObject(forKey: key) }
         // The language choice also lives in the per-app override macOS reads at launch.
         defaults.removeObject(forKey: AppLanguage.appleLanguagesKey)
@@ -193,6 +198,9 @@ enum Preferences {
     static var captureDelay: Int { max(0, defaults.integer(forKey: Key.captureDelay)) }
     static var playSound: Bool { defaults.bool(forKey: Key.playSound) }
     static var showNotifications: Bool { defaults.bool(forKey: Key.showNotifications) }
+    static var editorNotice: EditorNoticeMode {
+        EditorNoticeMode(rawValue: defaults.string(forKey: Key.editorNotice) ?? "") ?? .single
+    }
     static var showLoupe: Bool { defaults.bool(forKey: Key.showLoupe) }
     static var windowShadow: Bool { defaults.bool(forKey: Key.windowShadow) }
     static var windowBackground: WindowBackground {

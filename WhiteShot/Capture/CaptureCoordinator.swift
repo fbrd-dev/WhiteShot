@@ -106,8 +106,9 @@ final class CaptureCoordinator {
 
     /// Delivers a capture, ending the overlay's menu-bar-app phase if one is still going on (see `AppPolicy.endOverlay`).
     private static func deliverEndingOverlay(_ result: CaptureResult) {
-        // A new editor is created while WhiteShot is still a menu-bar app, so it can appear on a full-screen Space (as when no
-        // editor was open before); dialogs, sheets and the share sheet get the Dock app they had before.
+        // The work runs while WhiteShot is still a menu-bar app, and the editor decides for itself whether it opens in front or, on
+        // a display showing a full-screen app, quietly behind it (`EditorWindowController.show`); dialogs, sheets and the share
+        // sheet get the Dock app they had before.
         let exit: AppPolicy.OverlayExit = OutputPipeline.showsOnlyOwnWindows ? .workFirst : .restoreFirst
         AppPolicy.endOverlay(exit) { OutputPipeline.deliver(result) }
     }
@@ -137,7 +138,7 @@ final class CaptureCoordinator {
                 // Otherwise an open editor would keep the overlay out of other apps' full-screen Spaces; `finish` undoes it. Only
                 // after the freeze-frame (the picture shows the Dock as it was), and before the overlay windows exist: a window
                 // created while WhiteShot is a Dock app stays out of those Spaces even after the switch.
-                AppPolicy.beginOverlay()
+                AppPolicy.beginOverlay(previous: previous)
                 let controller = CaptureOverlayController(frozen: frozen, mode: mode, windows: WindowList.onScreenWindows(), showLoupe: Preferences.showLoupe)
                 self?.overlay = controller
                 controller.begin { outcome in self?.finish(outcome, previous: previous, purpose: purpose) }
