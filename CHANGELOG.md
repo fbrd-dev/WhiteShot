@@ -2,6 +2,14 @@
 
 All notable changes to WhiteShot are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- The update window shows the release notes in your language.
+
+### Changed
+- WhiteShot checks for a new version every time it starts, and once more a minute later if there was no network.
+
 ## [0.1.3] - 2026-12-13
 
 ### Fixed

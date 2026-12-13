@@ -203,4 +203,92 @@ final class VersioningTests: XCTestCase {
         try repo.stamp()
         XCTAssertEqual(repo.versions.short, "0.4.0")
     }
+
+    // MARK: Release notes in more than one language
+
+    private let bilingual = "- The editor opens where it was.\r\n- Second.\r\n\r\n**Deutsch**\r\n\r\n- Der Editor öffnet sich dort, wo er war.\r\n- Zweitens."
+
+    @MainActor
+    func testTheUpdateWindowShowsTheNotesInTheAppsLanguage() {
+        XCTAssertEqual(ReleaseNotes.notes(in: bilingual, for: .en), "- The editor opens where it was.\n- Second.")
+        XCTAssertEqual(ReleaseNotes.notes(in: bilingual, for: .de), "- Der Editor öffnet sich dort, wo er war.\n- Zweitens.")
+    }
+
+    @MainActor
+    func testNotesWithoutAMarkerAreShownAsTheyAreInEveryLanguage() {
+        let plain = "- One thing.\n- Another."
+        XCTAssertEqual(ReleaseNotes.notes(in: plain, for: .de), plain)
+        XCTAssertEqual(ReleaseNotes.notes(in: plain, for: .en), plain)
+    }
+
+    @MainActor
+    func testALanguageWithoutNotesFallsBackToTheEnglishOnes() {
+        let marked = "**English**\n- English notes.\n\n**Deutsch**\n- Deutsche Hinweise."
+        XCTAssertEqual(ReleaseNotes.notes(in: marked, for: .en), "- English notes.")
+        XCTAssertEqual(ReleaseNotes.notes(in: "- English only.", for: .de), "- English only.")
+        XCTAssertEqual(ReleaseNotes.notes(in: "**English**\n- English notes.", for: .de), "- English notes.")
+    }
+
+    @MainActor
+    func testTheWordInsideALineOfNotesDoesNotSplitThem() {
+        let line = "- **Deutsch** is now a language you can pick.\n- Another."
+        XCTAssertEqual(ReleaseNotes.notes(in: line, for: .de), line)
+    }
+
+    @MainActor
+    func testTheUpdateWindowTextFollowsTheLanguage() throws {
+        let release = UpdateChecker.Release(tag_name: "v9.9.9", html_url: UpdateChecker.releasesPage, body: bilingual, draft: false, prerelease: false)
+        for (language, expected) in [(AppLanguage.en, "The editor opens where it was."), (.de, "Der Editor öffnet sich dort, wo er war.")] {
+            let alert = UpdateChecker.makeOfferAlert(for: release, language: language)
+            let scroll = try XCTUnwrap(alert.accessoryView as? NSScrollView)
+            let text = try XCTUnwrap((scroll.documentView as? NSTextView)?.string)
+            XCTAssertTrue(text.contains(expected), text)
+            XCTAssertFalse(text.contains("Deutsch"), "the language marker itself is never shown")
+        }
+    }
+
+    // MARK: The check when WhiteShot starts
+
+    @MainActor
+    func testTheLaunchCheckNeedsTheSettingAndATaggedBuild() {
+        XCTAssertTrue(UpdateChecker.launchCheckApplies(enabled: true, version: "0.1.3"))
+        XCTAssertFalse(UpdateChecker.launchCheckApplies(enabled: false, version: "0.1.3"))
+        XCTAssertFalse(UpdateChecker.launchCheckApplies(enabled: true, version: "0.0.0"), "a build made without a tag")
+        XCTAssertNil(UpdateChecker.checkAutomatically(enabled: false, version: "0.1.3"))
+    }
+
+    @MainActor
+    func testALaunchCheckThatFailsIsTriedOnceMore() async throws {
+        var requests = 0
+        var offered: [String] = []
+        let (oldFetch, oldPresent) = (UpdateChecker.fetch, UpdateChecker.present)
+        defer { (UpdateChecker.fetch, UpdateChecker.present) = (oldFetch, oldPresent) }
+        let url = URL(string: "https://api.github.com/x")!
+        UpdateChecker.fetch = { _ in
+            requests += 1
+            if requests == 1 { throw URLError(.notConnectedToInternet) }   // WhiteShot started at login, the network is not up yet
+            return (self.payload(tag: "v9.0.0"), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        UpdateChecker.present = { offered.append($0.tag_name) }
+        await UpdateChecker.checkAutomatically(enabled: true, version: "0.1.0", startDelay: 0, retryAfter: 0.01)?.value
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(offered, ["v9.0.0"])
+    }
+
+    @MainActor
+    func testALaunchCheckThatSucceedsIsNotRepeatedAndAnUpToDateOneStaysQuiet() async throws {
+        var requests = 0
+        var offered: [String] = []
+        let (oldFetch, oldPresent) = (UpdateChecker.fetch, UpdateChecker.present)
+        defer { (UpdateChecker.fetch, UpdateChecker.present) = (oldFetch, oldPresent) }
+        let url = URL(string: "https://api.github.com/x")!
+        UpdateChecker.fetch = { _ in
+            requests += 1
+            return (self.payload(tag: "v0.1.0"), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        UpdateChecker.present = { offered.append($0.tag_name) }
+        await UpdateChecker.checkAutomatically(enabled: true, version: "0.1.0", startDelay: 0, retryAfter: 0.01)?.value
+        XCTAssertEqual(requests, 1)
+        XCTAssertTrue(offered.isEmpty)
+    }
 }

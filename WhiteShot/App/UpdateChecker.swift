@@ -18,7 +18,11 @@ enum UpdateChecker {
     /// The version of the running app. It is the git tag the app was built from (see `scripts/stamp_version.sh`), nothing
     /// maintained by hand; "0.0.0" means a build made without a tag.
     static var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        #if DEBUG
+        // `WHITESHOT_DEBUG_VERSION=0.1.0`: behave as an older build, to see the update window for a real newer release.
+        if let pretend = ProcessInfo.processInfo.environment["WHITESHOT_DEBUG_VERSION"] { return pretend }
+        #endif
+        return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
     /// Dotted-number comparison that tolerates a leading "v" and trailing text such as "-beta".
@@ -45,44 +49,71 @@ enum UpdateChecker {
         return isNewer(release.tag_name, than: current) ? release : nil
     }
 
-    /// Quiet check at launch: at most once a day, never in debug builds, silent unless something is new.
-    static func checkAutomatically() {
-        #if DEBUG
-        return
-        #else
-        let defaults = UserDefaults.standard
-        guard defaults.bool(forKey: Preferences.Key.checkForUpdates) else { return }
-        let last = defaults.object(forKey: Preferences.Key.lastUpdateCheck) as? Date ?? .distantPast
-        guard Date().timeIntervalSince(last) > 24 * 3600 else { return }
-        Task { await check(userInitiated: false) }
-        #endif
+    /// How a check ended.
+    enum Outcome { case upToDate, offered, skipped, failed }
+
+    /// How the answer is fetched and how an offer is shown. Tests replace both.
+    static var fetch: (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) }
+    static var present: (Release) -> Void = { offer($0) }
+
+    /// Whether the check at launch happens: the setting is on, and this is not a build made without a tag (a development build,
+    /// which every release would be "newer" than).
+    static func launchCheckApplies(enabled: Bool, version: String) -> Bool {
+        enabled && version != "0.0.0"
+    }
+
+    /// Quiet check every time WhiteShot starts, silent unless something is new. It waits a moment (WhiteShot often starts at login,
+    /// before the network is up) and if that attempt fails it tries once more a minute later. The task is returned for tests.
+    @discardableResult
+    static func checkAutomatically(enabled: Bool? = nil, version: String? = nil,
+                                   startDelay: TimeInterval = 3, retryAfter: TimeInterval = 60) -> Task<Void, Never>? {
+        let enabled = enabled ?? UserDefaults.standard.bool(forKey: Preferences.Key.checkForUpdates)
+        guard launchCheckApplies(enabled: enabled, version: version ?? currentVersion) else { return nil }
+        return Task {
+            try? await Task.sleep(nanoseconds: UInt64(startDelay * 1_000_000_000))
+            if await check(userInitiated: false) == .failed {
+                try? await Task.sleep(nanoseconds: UInt64(retryAfter * 1_000_000_000))
+                _ = await check(userInitiated: false)
+            }
+        }
     }
 
     static func checkNow() {
-        Task { await check(userInitiated: true) }
+        Task { _ = await check(userInitiated: true) }
     }
 
-    private static func check(userInitiated: Bool) async {
-        UserDefaults.standard.set(Date(), forKey: Preferences.Key.lastUpdateCheck)
+    @discardableResult
+    private static func check(userInitiated: Bool) async -> Outcome {
         do {
             var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!)
             request.timeoutInterval = 10
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await fetch(request)
             if let http = response as? HTTPURLResponse, http.statusCode == 404 {
                 if userInitiated { informUpToDate() }
-                return
+                return .upToDate
             }
             guard let release = try newerRelease(in: data, than: currentVersion) else {
+                #if DEBUG
+                PlacementProbe.log("UPDATE check done: nothing newer than \(currentVersion)")
+                #endif
                 if userInitiated { informUpToDate() }
-                return
+                return .upToDate
             }
-            if !userInitiated, UserDefaults.standard.string(forKey: Preferences.Key.skippedVersion) == release.tag_name { return }
-            offer(release)
+            if !userInitiated, UserDefaults.standard.string(forKey: Preferences.Key.skippedVersion) == release.tag_name { return .skipped }
+            #if DEBUG
+            PlacementProbe.log("UPDATE check done: offering \(release.tag_name) to \(currentVersion)")
+            #endif
+            present(release)
+            return .offered
         } catch {
+            #if DEBUG
+            PlacementProbe.log("UPDATE check failed: \(error.localizedDescription)")
+            #endif
             if userInitiated {
                 Exporter.showError(String(localized: "WhiteShot could not check for updates: \(error.localizedDescription)"))
             }
+            return .failed
         }
     }
 
@@ -109,11 +140,11 @@ enum UpdateChecker {
     }
 
     /// The question about a newer release. Its notes sit in a scrolling box below, however long they are.
-    static func makeOfferAlert(for release: Release) -> NSAlert {
+    static func makeOfferAlert(for release: Release, language: AppLanguage = .running) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = String(localized: "WhiteShot \(release.tag_name) is available")
         alert.informativeText = String(localized: "You have version \(currentVersion).")
-        let notes = (release.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let notes = ReleaseNotes.notes(in: release.body ?? "", for: language)
         if !notes.isEmpty {
             alert.accessoryView = ReleaseNotes.scrollView(for: ReleaseNotes.attributedText(from: notes))
         }
@@ -128,6 +159,34 @@ enum UpdateChecker {
 /// bold, italic, code and links are shown as such; anything else stays plain text.
 @MainActor
 enum ReleaseNotes {
+    /// A release's text can hold the notes in more than one language: the English notes first, then each other language under its
+    /// own line `**Deutsch**`, alone on that line. The update window shows the part for the language WhiteShot runs in, and the
+    /// English notes if there is none for that language. (Versions before 0.1.3 show the whole text, which reads fine.)
+    private static let languageMarkers: [String: AppLanguage] = ["English": .en, "Deutsch": .de]
+
+    /// The part of a release's text that is meant for `language`.
+    static func notes(in body: String, for language: AppLanguage) -> String {
+        var sections: [(language: AppLanguage?, lines: [String])] = [(nil, [])]
+        for line in body.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.count > 4, trimmed.hasPrefix("**"), trimmed.hasSuffix("**"),
+               let marked = languageMarkers[String(trimmed.dropFirst(2).dropLast(2))] {
+                sections.append((marked, []))
+            } else {
+                sections[sections.count - 1].lines.append(line)
+            }
+        }
+        func text(_ section: (language: AppLanguage?, lines: [String])?) -> String {
+            section?.lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        let own = text(sections.first { $0.language == language })
+        if !own.isEmpty { return own }
+        let unmarked = text(sections.first { $0.language == nil })
+        if !unmarked.isEmpty { return unmarked }
+        let english = text(sections.first { $0.language == .en })
+        return english.isEmpty ? body.trimmingCharacters(in: .whitespacesAndNewlines) : english
+    }
+
     static let width: CGFloat = 380
     /// Longer notes scroll.
     static let maxHeight: CGFloat = 200

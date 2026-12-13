@@ -683,12 +683,12 @@
         }
       }
     },
-    "Check for new versions automatically": {
+    "Check for new versions when WhiteShot starts": {
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Automatisch nach neuen Versionen suchen"
+            "value": "Beim Start von WhiteShot nach neuen Versionen suchen"
           }
         }
       }

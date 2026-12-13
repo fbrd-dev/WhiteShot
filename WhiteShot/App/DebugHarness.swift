@@ -213,7 +213,7 @@ enum DebugHarness {
             if args.contains("--dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
             if args.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
             Task { @MainActor in
-                showUpdateAlert(short: args.contains("--short"), scrolled: args.contains("--scrolled"))
+                showUpdateAlert(short: args.contains("--short"), scrolled: args.contains("--scrolled"), bilingual: args.contains("--bilingual"))
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
                 exit(0)
             }
@@ -387,7 +387,7 @@ enum DebugHarness {
     }
 
     /// Shows the colour editor popover beside an editor window, for a screenshot.
-    private static func showUpdateAlert(short: Bool, scrolled: Bool) {
+    private static func showUpdateAlert(short: Bool, scrolled: Bool, bilingual: Bool = false) {
         let long = """
         ### Changed
         - Text recognition no longer makes the first Recognize Text wait. macOS compiles Vision's models once per app and per macOS version (about 25 seconds for the first picture, a dozen more for the first large window-like screenshot); WhiteShot now does that in a short-lived background helper a few seconds after it starts, once per macOS version, so the app itself never carries the memory it needs. If it is still under way when you press the button, the editor says so.
@@ -404,7 +404,17 @@ enum DebugHarness {
         THE END OF THE NOTES
         """
         let brief = "### Fixed\r\n- Selecting a region now also works over an app in full screen.\r\n- Minimized editors stay in the Dock."
-        let release = UpdateChecker.Release(tag_name: "v9.9.9", html_url: UpdateChecker.releasesPage, body: short ? brief : long, draft: false, prerelease: false)
+        // --bilingual: notes in both languages, as a release now carries them; the window shows the one for the running language.
+        let both = """
+        - The editor no longer opens on top of a full-screen app.
+        - A new editor opens where the last one was.
+
+        **Deutsch**
+
+        - Der Editor öffnet sich nicht mehr über einer Vollbild-App.
+        - Ein neuer Editor öffnet sich dort, wo der letzte war.
+        """
+        let release = UpdateChecker.Release(tag_name: "v9.9.9", html_url: UpdateChecker.releasesPage, body: bilingual ? both : (short ? brief : long), draft: false, prerelease: false)
         let alert = UpdateChecker.makeOfferAlert(for: release)
         alert.layout()
         let frame = alert.window.frame

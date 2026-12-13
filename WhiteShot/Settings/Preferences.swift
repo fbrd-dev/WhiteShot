@@ -81,6 +81,7 @@ enum Preferences {
         static let launchAtLogin = "general.launchAtLogin"
         static let language = "general.language"
         static let checkForUpdates = "general.checkForUpdates"
+        /// No longer written (the check runs at every start); kept so "Reset" still clears it from older installs.
         static let lastUpdateCheck = "general.lastUpdateCheck"
         static let skippedVersion = "general.skippedVersion"
         static let hasSeenWelcome = "general.hasSeenWelcome"

@@ -128,7 +128,7 @@ DE = {
 "Change Style": "Stil ändern",
 "Check Now": "Jetzt prüfen",
 "Check for Updates…": "Nach Updates suchen…",
-"Check for new versions automatically": "Automatisch nach neuen Versionen suchen",
+"Check for new versions when WhiteShot starts": "Beim Start von WhiteShot nach neuen Versionen suchen",
 "Choose": "Auswählen",
 "Choose by Clicking": "Per Klick auswählen",
 "Choose…": "Auswählen…",

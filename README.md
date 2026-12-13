@@ -116,7 +116,7 @@ In the editor, single keys choose the tools: <kbd>V</kbd> select, <kbd>R</kbd> r
 
 ## Updates
 
-WhiteShot checks GitHub once a day for a newer release and tells you when there is one. It never downloads or installs anything by itself, and you can turn the check off in **Settings › General**. The version you are running is the version of the release it was built from.
+WhiteShot checks GitHub for a newer release each time it starts and tells you when there is one, in your language if the release notes have it. It never downloads or installs anything by itself, and you can turn the check off in **Settings › General**. The version you are running is the version of the release it was built from.
 
 ## FAQ
 

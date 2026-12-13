@@ -106,7 +106,7 @@ private struct GeneralSettings: View {
                 Text("A screenshot taken while a full-screen app is showing opens its editor on the desktop behind that app, so the app stays in front.")
             }
             Section("Updates") {
-                Toggle("Check for new versions automatically", isOn: $checkForUpdates)
+                Toggle("Check for new versions when WhiteShot starts", isOn: $checkForUpdates)
                 Button("Check Now") { UpdateChecker.checkNow() }
                 Text("WhiteShot only asks GitHub whether a newer release exists and never installs anything by itself.")
                     .font(.callout).foregroundStyle(.secondary)
