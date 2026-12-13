@@ -64,6 +64,7 @@ After each capture WhiteShot can open the editor, copy to the clipboard, save to
 ### Edit
 
 - **An editor window for every screenshot.** Open as many as you like at the same time.
+- **It opens where you left off:** next to the last editor, on the same display, sized to fit it. If an app is showing in full screen on that display, the editor waits on the desktop behind it, so the app stays in front, and a notification tells you (it can be changed or turned off in Settings).
 - **Draw and annotate:** rectangle, ellipse, line, arrow, freehand, text, speech bubble, auto-numbered step labels, marker, spotlight, grayscale and magnify highlights, pasted or dropped images, shadows, ordering, copy/paste and unlimited undo.
 - **Censor:** pixelate, blur or black out.
 - **Image tools:** crop with a live size read-out, auto-crop, rotate, flip, resize, canvas size, drop shadow, border, torn edge, brightness / contrast / gamma, grayscale and invert.

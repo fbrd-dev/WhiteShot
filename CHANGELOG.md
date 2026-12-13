@@ -2,6 +2,19 @@
 
 All notable changes to WhiteShot are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.1.3] - 2026-12-13
+
+### Fixed
+- The editor no longer opens on top of a full-screen app. It waits on the desktop behind it, and a notification tells you.
+- An editor waiting there stays in front when you switch to its desktop.
+- The editor always fits the display it opens on. Dragging it to a display with a different resolution scales the picture.
+
+### Changed
+- A new editor opens where the last one was.
+
+### Added
+- A setting for that notification: one notification, one for each screenshot, or none.
+
 ## [0.1.2] - 2026-12-08
 
 ### Fixed
